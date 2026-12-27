@@ -19,7 +19,7 @@ A clinic has 5 doctors. Each has set working hours and sees patients in 30-minut
 1. see which slots are free for a doctor on a given date
 2. book one of those slots
 3. cancel a booked slot
-4. reschedule it i.e if it is cancelled,it is bookable again
+4.  reschedule it to a new slot (the old slot becomes bookable again)
 
 Once a slot is booked, nobody else can take it. If it is cancelled, it becomes bookable again. The clinic is small now, but there is a plan to scale. The design should not block growth.
 
@@ -32,7 +32,7 @@ Once a slot is booked, nobody else can take it. If it is cancelled, it becomes b
 | Packaging | **Docker + docker-compose** | A reviewer can run the app and database with one command, and the same image is deployed. |
 | Web server | **Gunicorn** | Django's built-in server is for development only. |
 | CI/CD | **GitHub Actions** | Tests run on every pull request, and a merge to `main` deploys. |
-| Hosting | **Fly.io** (app) and **Fly.io Managed Postgres** (database) | Gives a public URL, deploys my Docker image directly, and lets me choose the region. |
+| Hosting | **Railway** (app and PostgreSQL database in one project) | Gives a public URL, builds and runs my Dockerfile, and includes a PostgreSQL database on a plan that needs no payment card. See "Why Railway?" below. |
 
 
 
@@ -65,11 +65,21 @@ I am less familiar with Django than with Go, so this was not the comfortable cho
 Without an active account on any of them, and with a short deadline, I looked at platforms I could sign up to and deploy to immediately (see below).
 
 
-**Why Fly.io?** The assessment lists several providers. I chose Fly.io because the app is already packaged as a Docker image, and Fly.io deploys Docker images directly, so what I run locally is what runs in production. It also lets me choose the region, and it has a Johannesburg region on the same continent as Kenya. I also considered Render and Railway. Render is simpler to set up, but its free PostgreSQL database expires after 30 days, and a reviewer may open my link after that. The trade-offs of Fly.io are:
+**Why not Fly.io?** Fly.io was my first choice because it deploys Docker images directly and lets me choose the region. I could not use it. It has no free tier, and it requires a payment card on file to keep an app running beyond a 7-day trial. I did not have a payment card available in the time I had.
 
-- It is more technical to set up than Render.
-- It has no free tier. A credit card must be on file to keep the app running beyond the 7-day trial, and the first $5 of usage each month is covered. Usage beyond that is billed.
-- Its Managed Postgres is not offered in the Johannesburg region, so I must pick a region where the app and the database can run together.
+**Why Railway?** I looked at the platforms I could sign up to without a payment card: Render and Railway. I chose Railway because:
+
+- **No card is required.** Its Free plan includes a monthly usage credit and needs no credit card.
+- **The database does not expire.** Render's free PostgreSQL database expires 30 days after it is created, and a reviewer may open my link after that. On Railway the database is a normal service in the same project, which draws on the same credit and has no fixed expiry that I could find.
+- **It runs my Dockerfile**, so the image I run locally is the image that runs in production.
+- **One project holds both the app and the database**, which keeps the setup simple to explain.
+
+The trade-offs are:
+
+- On the Free plan, services sleep when idle, so the first request after a quiet period can be slow.
+- The monthly credit is shared by the app and the database. If it runs out, the services stop until the next billing cycle. I will check the usage page after the app has run for a week. TODO: add the figure you find.
+- The Free plan does not let me choose a region, so the app is not placed close to Kenya. This does not matter for an assessment. TODO: confirm in the dashboard.
+- The credit amount was raised in December 2026 and some older pages in Railway's docs still show the old figure. TODO: state the amount shown on the pricing page when you sign up.
 
 ### 1.3 Architecture: a modular monolith
 
@@ -102,6 +112,10 @@ PostgreSQL
 | **Patient** | `id` (UUID), `name`, `phone`, `email` | There is no patient-creation endpoint in the assessment, so patients are created by the seed command or the Django admin. |
 | **WorkingHours** | `id`, `doctor` (FK), `weekday` (0-6), `start_time`, `end_time` | One row per doctor per working weekday. A doctor with no row for a weekday does not work that day. |
 | **Appointment** | `id` (UUID), `doctor` (FK), `patient` (FK), `start_time`, `end_time`, `status` (`booked` or `cancelled`), `cancel_reason`, `cancelled_at`, `created_at`, `updated_at` | `end_time` is always `start_time` + 30 minutes. |
+
+**There is no Slot table.** A slot is a calculated time window, not a stored record (see 1.5). Only appointments are stored.
+
+**There is no Clinic model yet.** The system serves one clinic, so a Clinic table would add nothing today. See 1.12 for how it would be added.
 
 **Relationships**
 
@@ -140,7 +154,7 @@ The code check is for good error messages; the constraint is what guarantees cor
 ### 1.7 Time handling
 
 - The clinic is in Nairobi, so the project time zone is `Africa/Nairobi` (EAT, UTC+3, and of course no daylight saving).
-- **Proposed:** Django stores timestamps in UTC (`USE_TZ = True`) and converts to EAT for the API.
+- Django stores timestamps in UTC (`USE_TZ = True`) and converts to EAT for the API.
 - The API accepts and returns ISO 8601 timestamps with an offset, e.g. `2027-01-05T10:00:00+03:00`.
 - "Not in the past" compares the requested start time to the current time. The booking function takes `now` as a parameter, so tests can control the clock without depending on the real one.
 
@@ -156,13 +170,13 @@ Every error uses the same JSON shape:
 |---|---|
 | Appointment created | `201` |
 | Availability returned, cancel or reschedule succeeded | `200` |
-| "Bad input: missing or badly formatted fields, a time in the past, or a time that is not one of the doctor's available slots | `400` |
+| Bad input: missing or badly formatted fields, a time in the past, or a time that is not one of the doctor's available slots | `400` |
 | Doctor, patient or appointment not found | `404` |
 | Slot already taken | `409` |
 | Cancelling an already-cancelled appointment | `409` |
 | Rescheduling a cancelled appointment | `409` |
 
-A booking is validated in this order: patient and doctor exist, time format is valid and on a slot boundary, not in the past, inside the doctor's working hours, slot not already taken.
+A booking is validated in this order: the input shape is valid, the doctor and patient exist, the time is not in the past, the time is one of the doctor's available slots (inside working hours and on a 30-minute boundary), and the slot is not already taken.
 
 ### 1.9 Code structure
 
@@ -201,8 +215,11 @@ clinic-booking-system/
 | **Reschedule by updating the same appointment** | Cancel the old one and create a new one | Simple, and the constraint protects the new slot. TODO: confirm this choice | The history of the old time is lost. |
 | **Modular monolith** | Microservices | One small clinic does not justify the overhead of several services. | Everything deploys together. |
 | **No authentication** | API key or token login | The assessment does not ask for it, and it would add a lot of scope. | Anyone who knows an appointment ID can cancel it (see 1.11). |
-| **Django** | Go | I know Django well enough to focus on the design, tests and deployment. | I do not show Go skills here. |
-| **Fly.io** for hosting, with Fly.io Managed Postgres | Render, Railway | Deploys my Docker image as it is, lets me pick the region, and runs a real PostgreSQL database that supports my partial unique constraint. Render's free database expires after 30 days. | No free tier and a credit card is required. More setup work than Render. |
+| **Django** | Go | Django gives me an ORM, migrations, an admin site, validation and test tooling for a relational CRUD API, so my time goes into the booking rules and tests instead of assembling those pieces. Go could have done the job. | I do not show Go in this submission, and I give up Go's performance headroom, which a clinic this size does not need. I am also less familiar with Django, which costs learning time. |
+| **Railway** (app and PostgreSQL) | Render, Fly.io, AWS, GCP, Azure | No payment card needed, runs my Dockerfile, and its database does not expire after 30 days like Render's free one. Fly.io needed a card, and I could not create AWS, GCP or Azure accounts in the time available. | Free-plan services sleep when idle, and the monthly credit can run out and stop the services until the next cycle. No region choice. |
+| **A booking is valid only if the time is one of the slots the availability calculation produces** | Separate checks for hours, slot boundaries and format | One slot calculation is shared by booking and availability, so the two can never disagree. | The error messages need care so the client still learns why a time was rejected (in the past, outside working hours, or taken). |
+| **Docker for local and deployed runs** | The platform's own Python build | A reviewer runs the app with one command, and the image I test is the image that runs in production. | A Dockerfile to write and maintain. |
+| **Deploy through Railway's GitHub integration, after CI passes** | Deploying from the workflow with the Railway CLI | Fewer moving parts, and no deploy token stored in GitHub. | The deploy rule lives in a Railway setting rather than in the workflow file. TODO: confirm the setting in the dashboard. |
 
 ### 1.11 Assumptions (the ambiguities, and what I decided)
 
@@ -362,28 +379,26 @@ Django creates a temporary test database for each run. In CI, the tests run agai
 | | |
 |---|---|
 | **Public URL** | TODO |
-| **Hosting provider** | Fly.io (app) and Fly.io Managed Postgres (database) |
-| **Region** | TODO: choose one where both the app and the database can run (check `fly platform regions` and the Managed Postgres docs) |
+| **Hosting provider** | Railway (app and PostgreSQL database in one project) |
 | **Branch that triggers deployment** | `main` |
 | **Pull request check** | Tests run on every pull request. A merge is blocked unless they pass (branch protection on `main`). |
 
-**What the pipeline does** (TODO: confirm against the real workflow file):
+**What the pipeline does** (confirm against the real workflow file and the Railway settings):
 
-1. **On every pull request:** build the project, start a PostgreSQL service, run the tests.
-2. **On merge to `main`:** run the tests again, then deploy to Fly.io with `fly deploy`, authenticated by a Fly.io deploy token stored as a GitHub Actions secret (`FLY_API_TOKEN`). If the tests fail, nothing deploys.
+1. **On every pull request:** GitHub Actions builds the project, starts a PostgreSQL service, and runs the tests.
+2. **On merge to `main`:** the same tests run on `main`. Railway is connected to the repository and watches `main`, with its **Wait for CI** setting turned on, so it deploys only after the GitHub Actions run succeeds. If the tests fail, nothing deploys.
 
-**Configuration:** secrets such as the database password and Django secret key come from environment variables. Locally they live in a git-ignored `.env`; `.env.example` lists the variable names. On Fly.io they are set as Fly secrets (`fly secrets set`), and the deploy token used by the pipeline is stored as a GitHub Actions secret.
+I used Railway's GitHub integration instead of deploying from the workflow with the Railway CLI, because it has fewer moving parts and needs no deploy token in GitHub.
 
-**Database setup on deploy:** the tables are created by running `python manage.py migrate` as a Fly.io release command, which runs on every deploy before the new version starts (configured in `fly.toml`). The seed data is loaded once after the first deploy by running `python manage.py seed_clinic` on the app. TODO: confirm both against the real `fly.toml` and the commands you actually ran.
+**Configuration:** secrets such as the Django secret key come from environment variables. Locally they live in a git-ignored `.env`, and `.env.example` lists the variable names. On Railway they are set as service variables in the dashboard. The Railway PostgreSQL service provides the database connection string, which the app reads as `DATABASE_URL`. TODO: confirm the variable names you used in `settings.py`.
+
+**Database setup on deploy:** when the container starts, it runs `python manage.py migrate` and `python manage.py seed_clinic` before starting Gunicorn. The seed command only creates records that do not already exist, so it is safe to run on every deploy. If the database is ever lost, redeploying rebuilds it. TODO: confirm this against the real Dockerfile or start command.
 
 **Known limitations of the host:**
 
-- Fly.io has no free tier. A credit card must be on file, and the first $5 of usage each month is covered. Usage beyond that is billed. TODO: note the actual monthly cost once deployed.
-- The app's Machine can stop when idle and start again on the next request, so the first request after a quiet period may be slow. TODO: confirm against the settings in `fly.toml`.
-- The $4 Developer Postgres plan is small (256 MB of memory, 20 connections, daily backups without point-in-time restore) and it pauses when it has no client connections, so the first request after a pause can also be slow.
-- Managed Postgres is not offered in the Johannesburg region, so the app and database run in TODO (region).
-
----
+- On the Free plan, services sleep when idle, so the first request after a quiet period may be slow while the app wakes up.
+- The app and the database share one monthly usage credit. If it runs out, the services stop until the next billing cycle. TODO: note the actual usage after a week.
+- The Free plan does not offer a custom domain or a choice of region, so the URL is the one Railway generates. TODO: confirm in the dashboard.
 
 ## 6. AI reflection
 
