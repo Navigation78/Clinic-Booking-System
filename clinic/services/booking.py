@@ -3,8 +3,12 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from ..exceptions import (
+    AlreadyCancelledError,
+    AppointmentCancelledError,
+    AppointmentInPastError,
     OutsideWorkingHoursError,
     ResourceNotFoundError,
+    SameSlotError,
     SlotBoundaryError,
     SlotInPastError,
     SlotTakenError,
@@ -20,11 +24,16 @@ def _get_or_404(model, pk, label):
         raise ResourceNotFoundError(f"{label} not found.")
 
 
-def validate_slot(doctor, start_time, now):
-    """The checks every booking must pass, in the order from README 1.8.
+def _locked_appointment(appointment_id):
+    """Fetch an appointment and lock its row until the transaction ends."""
+    try:
+        return Appointment.objects.select_for_update().get(pk=appointment_id)
+    except Appointment.DoesNotExist:
+        raise ResourceNotFoundError("Appointment not found.")
 
-    (A reschedule will reuse this later.)
-    """
+
+def validate_slot(doctor, start_time, now):
+    """The checks every booking (and reschedule) must pass, in README 1.8 order."""
     if start_time <= now:
         raise SlotInPastError()
 
@@ -42,10 +51,7 @@ def validate_slot(doctor, start_time, now):
 
 
 def book_appointment(*, doctor_id, patient_id, start_time, now=None):
-    """Book a slot, or raise an error saying exactly why not.
-
-    `now` can be passed in so tests control the clock.
-    """
+    """Book a slot, or raise an error saying exactly why not."""
     now = now or timezone.now()
 
     doctor = _get_or_404(Doctor, doctor_id, "Doctor")
@@ -59,8 +65,7 @@ def book_appointment(*, doctor_id, patient_id, start_time, now=None):
     ).exists():
         raise SlotTakenError()
 
-    # Layer 2: the database constraint. If two requests race past the check
-    # above, PostgreSQL rejects the second save, and we turn that into a 409.
+    # Layer 2: the database constraint catches any race past the check above.
     try:
         with transaction.atomic():
             return Appointment.objects.create(
@@ -71,3 +76,67 @@ def book_appointment(*, doctor_id, patient_id, start_time, now=None):
             )
     except IntegrityError:
         raise SlotTakenError()
+
+
+def cancel_appointment(*, appointment_id, reason, now=None):
+    """Cancel an appointment. The slot becomes bookable again automatically,
+    because availability only counts appointments whose status is 'booked'."""
+    now = now or timezone.now()
+
+    with transaction.atomic():
+        appointment = _locked_appointment(appointment_id)
+
+        if appointment.status == AppointmentStatus.CANCELLED:
+            raise AlreadyCancelledError()
+        if appointment.start_time <= now:
+            raise AppointmentInPastError()
+
+        appointment.status = AppointmentStatus.CANCELLED
+        appointment.cancel_reason = reason
+        appointment.cancelled_at = now
+        appointment.save(
+            update_fields=["status", "cancel_reason", "cancelled_at", "updated_at"]
+        )
+    return appointment
+
+
+def reschedule_appointment(*, appointment_id, new_start_time, now=None):
+    """Move an appointment to a new slot with the same doctor.
+
+    The old slot is freed automatically (the appointment no longer sits there),
+    and the new slot is validated exactly like a fresh booking.
+    """
+    now = now or timezone.now()
+
+    with transaction.atomic():
+        appointment = _locked_appointment(appointment_id)
+
+        if appointment.status == AppointmentStatus.CANCELLED:
+            raise AppointmentCancelledError()
+        if appointment.start_time <= now:
+            raise AppointmentInPastError()
+        if new_start_time == appointment.start_time:
+            raise SameSlotError()
+
+        validate_slot(appointment.doctor, new_start_time, now)
+
+        if (
+            Appointment.objects.filter(
+                doctor=appointment.doctor,
+                start_time=new_start_time,
+                status=AppointmentStatus.BOOKED,
+            )
+            .exclude(pk=appointment.pk)
+            .exists()
+        ):
+            raise SlotTakenError()
+
+        appointment.start_time = new_start_time
+        appointment.end_time = new_start_time + slot_length()
+        try:
+            # A nested transaction, so a database rejection doesn't break the outer one.
+            with transaction.atomic():
+                appointment.save(update_fields=["start_time", "end_time", "updated_at"])
+        except IntegrityError:
+            raise SlotTakenError()
+    return appointment

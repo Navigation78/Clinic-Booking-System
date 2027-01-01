@@ -36,6 +36,32 @@ class ResourceNotFoundError(BookingError):
     default_detail = "Resource not found."
 
 
+class AlreadyCancelledError(BookingError):
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "already_cancelled"
+    default_detail = "This appointment has already been cancelled."
+
+
+class AppointmentCancelledError(BookingError):
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "appointment_cancelled"
+    default_detail = (
+        "A cancelled appointment cannot be rescheduled. Book a new slot instead."
+    )
+
+
+class AppointmentInPastError(BookingError):
+    default_code = "appointment_in_past"
+    default_detail = (
+        "This appointment has already started or passed and cannot be changed."
+    )
+
+
+class SameSlotError(BookingError):
+    default_code = "same_slot"
+    default_detail = "The appointment is already at that time. Choose a different slot."
+
+
 def api_exception_handler(exc, context):
     """Give every error response the same shape: {"error": {"code", "message"}}."""
     response = drf_exception_handler(exc, context)
