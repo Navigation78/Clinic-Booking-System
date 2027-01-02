@@ -5,6 +5,9 @@ from django.utils import timezone
 
 from ..models import WorkingHours
 
+from ..exceptions import ResourceNotFoundError
+from ..models import Appointment, AppointmentStatus, Doctor, WorkingHours
+
 
 def slot_length():
     return timedelta(minutes=settings.SLOT_MINUTES)
@@ -32,3 +35,33 @@ def day_slot_starts(doctor, day):
         starts.append(current)
         current += step
     return starts
+
+
+def available_slots(doctor, day, now):
+    """Free slot start times for a doctor on a date.
+
+    A slot is free if it has not started yet and no booked appointment sits on it.
+    """
+    starts = day_slot_starts(doctor, day)
+    if not starts:
+        return []  # the doctor does not work that day
+
+    booked = set(
+        Appointment.objects.filter(
+            doctor=doctor,
+            status=AppointmentStatus.BOOKED,
+            start_time__gte=starts[0],
+            start_time__lt=starts[-1] + slot_length(),
+        ).values_list("start_time", flat=True)
+    )
+    return [start for start in starts if start > now and start not in booked]
+
+
+def doctor_availability(*, doctor_id, day, now=None):
+    """Look up the doctor (404 if unknown) and return their free slot starts."""
+    now = now or timezone.now()
+    try:
+        doctor = Doctor.objects.get(pk=doctor_id)
+    except Doctor.DoesNotExist:
+        raise ResourceNotFoundError("Doctor not found.")
+    return available_slots(doctor, day, now)
