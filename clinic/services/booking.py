@@ -12,9 +12,10 @@ from ..exceptions import (
     SlotBoundaryError,
     SlotInPastError,
     SlotTakenError,
+    SlotTooSoonError,
 )
 from ..models import Appointment, AppointmentStatus, Doctor, Patient
-from .availability import day_slot_starts, slot_length
+from .availability import day_slot_starts, slot_length, earliest_bookable
 
 
 def _get_or_404(model, pk, label):
@@ -37,6 +38,13 @@ def validate_slot(doctor, start_time, now):
     if start_time <= now:
         raise SlotInPastError()
 
+    # Bonus rule: no bookings within the next hour.
+    if start_time < earliest_bookable(now):
+        raise SlotTooSoonError(
+            f"Appointments must be booked at least "
+            f"{settings.MIN_BOOKING_LEAD_MINUTES} minutes ahead."
+        )
+
     local_start = timezone.localtime(start_time)
     minutes_into_day = local_start.hour * 60 + local_start.minute
     if (
@@ -48,7 +56,6 @@ def validate_slot(doctor, start_time, now):
 
     if start_time not in day_slot_starts(doctor, local_start.date()):
         raise OutsideWorkingHoursError()
-
 
 def book_appointment(*, doctor_id, patient_id, start_time, now=None):
     """Book a slot, or raise an error saying exactly why not."""

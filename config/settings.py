@@ -101,6 +101,7 @@ REST_FRAMEWORK = {
 
 # --- Clinic rules ----------------------------------------------------------
 SLOT_MINUTES = 30
+MIN_BOOKING_LEAD_MINUTES = 60
 
 # --- Production behind a proxy (Railway terminates HTTPS for us) ----------
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
