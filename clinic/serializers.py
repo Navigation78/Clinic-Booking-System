@@ -34,3 +34,13 @@ class AppointmentSerializer(serializers.ModelSerializer):
             "cancel_reason",
             "cancelled_at",
         ]
+
+class AvailabilityQuerySerializer(serializers.Serializer):
+    """Checks the ?date=YYYY-MM-DD part of the request."""
+
+    date = serializers.DateField()
+
+
+class SlotSerializer(serializers.Serializer):
+    start_time = serializers.DateTimeField()
+    end_time = serializers.DateTimeField()

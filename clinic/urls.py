@@ -17,4 +17,10 @@ urlpatterns = [
         views.AppointmentRescheduleView.as_view(),
         name="appointment-reschedule",
     ),
+        path(
+        "doctors/<uuid:pk>/availability",
+        views.DoctorAvailabilityView.as_view(),
+        name="doctor-availability",
+    ),
 ]
+
