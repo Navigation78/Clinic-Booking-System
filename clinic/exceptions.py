@@ -61,6 +61,9 @@ class SameSlotError(BookingError):
     default_code = "same_slot"
     default_detail = "The appointment is already at that time. Choose a different slot."
 
+class SlotTooSoonError(BookingError):
+    default_code = "slot_too_soon"
+    default_detail = "Appointments must be booked at least 60 minutes ahead."
 
 def api_exception_handler(exc, context):
     """Give every error response the same shape: {"error": {"code", "message"}}."""

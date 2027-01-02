@@ -54,8 +54,7 @@ def available_slots(doctor, day, now):
             start_time__lt=starts[-1] + slot_length(),
         ).values_list("start_time", flat=True)
     )
-    return [start for start in starts if start > now and start not in booked]
-
+    return [start for start in starts if start >= earliest_bookable(now) and start not in booked]
 
 def doctor_availability(*, doctor_id, day, now=None):
     """Look up the doctor (404 if unknown) and return their free slot starts."""
@@ -65,3 +64,7 @@ def doctor_availability(*, doctor_id, day, now=None):
     except Doctor.DoesNotExist:
         raise ResourceNotFoundError("Doctor not found.")
     return available_slots(doctor, day, now)
+
+def earliest_bookable(now):
+    """The earliest start time a patient may book (bonus rule: 1 hour ahead)."""
+    return now + timedelta(minutes=settings.MIN_BOOKING_LEAD_MINUTES)
